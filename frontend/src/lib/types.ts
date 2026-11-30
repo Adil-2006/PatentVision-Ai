@@ -136,9 +136,9 @@ export interface ProjectViews {
 }
 
 export interface ViewProcessStatus {
-  image_id: number;
+  id: number;
   view_type: string;
-  status: ImageStatus;
+  status: ImageStatus | string;
   failed_stage?: string | null;
   error_message?: string | null;
   drawing_url?: string | null;
@@ -146,16 +146,17 @@ export interface ViewProcessStatus {
 
 export interface ProjectProcessStatus {
   project_id: number;
-  status: "idle" | "processing" | "completed" | "partial_failure" | "failed";
+  status: "idle" | "processing" | "completed" | "failed";
   total: number;
-  completed: number;
-  failed: number;
-  in_progress: number;
-  queued: number;
+  completed_count: number;
+  failed_count: number;
+  processing_count: number;
+  queued_count: number;
   current_stage?: string | null;
   current_view?: string | null;
-  current_step?: number | null;
-  error?: string | null;
+  percent: number;
+  is_complete: boolean;
+  error_message?: string | null;
   views: ViewProcessStatus[];
 }
 

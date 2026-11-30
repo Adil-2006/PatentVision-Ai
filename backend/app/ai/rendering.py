@@ -92,8 +92,10 @@ def validate_drawing(drawing: Drawing) -> dict:
         raise fail("the outline is too close to the edge")
 
     ink_fraction = float(ink.sum() / (h * w))
-    if not 0.0003 <= ink_fraction <= 0.25:
-        raise fail("ink coverage is implausible")
+    # Legitimate patent drawings with rich interior surface details/features (or bold strokes)
+    # can reach up to ~35% ink fraction, while simple silhouettes can be as low as 0.03%.
+    if not 0.0003 <= ink_fraction <= 0.40:
+        raise fail(f"ink coverage is implausible ({round(ink_fraction, 4)} outside [0.0003, 0.40])")
 
     est_width = float(ink.sum() / max(drawing.line_length_px, 1.0))
     ratio = est_width / drawing.line_width

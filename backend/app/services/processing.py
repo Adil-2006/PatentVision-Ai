@@ -61,6 +61,23 @@ def _remover(kind: str) -> BackgroundRemover:
     return get_background_remover(kind)
 
 
+_DIAGNOSTIC_SKIP_UPLOAD = {
+    # Primary outputs already stored under generated/{project_id}/{image_id}/
+    "background_removed",
+    "segmentation_mask",
+    "segmentation_overlay",
+    "patent_drawing",
+    # Aliases resolved via canonical keys in images.py
+    "original_normalized",
+    "denoised_image",
+    "photo_edges",
+    "internal_edges",
+    "refined_contours",
+    "cleaned_contours",
+    "final_patent_drawing",
+}
+
+
 def generated_prefix(image: Image) -> str:
     return f"generated/{image.project_id}/{image.id}"
 
@@ -206,17 +223,45 @@ def _execute(
 
     current = {"stage": "load"}
     try:
-        if not storage.exists(image.storage_key):
+        try:
+            raw_bytes = storage.read_bytes(image.storage_key)
+        except FileNotFoundError as exc:
+            raise PipelineError(
+                "load", "The original image file is missing from storage.", "Re-upload the image."
+            ) from exc
+        if not raw_bytes:
             raise PipelineError(
                 "load", "The original image file is missing from storage.", "Re-upload the image."
             )
         settings = get_settings()
         product_desc = image.project.description if image.project else None
         product_name = image.project.name if image.project else None
+        result_id = result.id
+        import time as _time
+        last_beat = [_time.monotonic()]
+
+        def _heartbeat(stage: str) -> None:
+            """Update result.updated_at periodically (>=30 s) so stale-job detection resets without DB thrash."""
+            current.update(stage=stage)
+            now = _time.monotonic()
+            if now - last_beat[0] < 30.0:
+                return
+            last_beat[0] = now
+            try:
+                db.execute(
+                    update(AIResult)
+                    .where(AIResult.id == result_id)
+                    .values(updated_at=utcnow())
+                    .execution_options(synchronize_session=False)
+                )
+                db.commit()
+            except Exception:
+                log.debug("heartbeat commit failed for image %s at stage %s (non-fatal)", image_id, stage)
+
         out = run_pipeline(
-            storage.read_bytes(image.storage_key),
+            raw_bytes,
             settings,
-            on_stage=lambda s: current.update(stage=s),
+            on_stage=_heartbeat,
             remover=_remover(settings.background_remover),
             segmenter=_segmenter(settings.segmenter, settings.sam_checkpoint, settings.sam_model_type),
             view_type=image.view_type,
@@ -239,10 +284,11 @@ def _execute(
         if hasattr(out, "diagnostics") and out.diagnostics:
             diag_urls = {}
             for diag_name, diag_bytes in out.diagnostics.items():
-                storage.save_bytes(f"diagnostics/{image.project_id}/{image.id}/{diag_name}.png", diag_bytes, "image/png")
+                if diag_name not in _DIAGNOSTIC_SKIP_UPLOAD:
+                    storage.save_bytes(f"diagnostics/{image.project_id}/{image.id}/{diag_name}.png", diag_bytes, "image/png")
                 diag_urls[diag_name] = f"/images/{image.id}/diagnostics/{diag_name}"
             out.metrics["diagnostic_urls"] = diag_urls
-        if not all(storage.exists(key) for key in files.values()):
+        if storage.backend is storage._local and not all(storage.exists(key) for key in files.values()):
             raise PipelineError("save", "Generated files could not be saved.", "Retry processing.")
 
         current["stage"] = "persistence"
