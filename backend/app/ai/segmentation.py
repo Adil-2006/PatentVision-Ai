@@ -76,8 +76,8 @@ def _center_prior_grabcut(bgr: np.ndarray, view_type: str | None = None) -> np.n
     crx, cry, crw, crh = rx + int(rw * 0.20), ry + int(rh * 0.20), int(rw * 0.60), int(rh * 0.60)
     gc_mask[cry : cry + crh, crx : crx + crw] = cv2.GC_FGD
 
-    scale = min(0.5, GRABCUT_MAX_SIDE / max(h, w))
-    small_bgr = cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    scale = 0.5
+    small_bgr = cv2.resize(bgr, None, fx=scale, fy=scale)
     small_mask = cv2.resize(gc_mask, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
     bgd, fgd = np.zeros((1, 65), np.float64), np.zeros((1, 65), np.float64)
     try:

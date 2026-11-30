@@ -5,14 +5,11 @@ BlobStorage keeps them in a private Vercel Blob store (serverless deployments); 
 through the API so ownership checks always apply.
 SupabaseStorage keeps files in a Supabase Storage bucket (Render + Supabase deployments).
 """
-import logging
 import shutil
 from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 from app.core.config import get_settings
-
-log = logging.getLogger("patentvision.storage")
 
 
 def check_key(key: str) -> str:
@@ -105,8 +102,6 @@ class SupabaseStorage:
     def __init__(self) -> None:
         self._client = None
         self._client_creds: tuple[str, str] | None = None
-        self._bucket_name: str | None = None
-        self._bucket_obj = None  # cached StorageClient bucket reference
 
     def _get_client(self):
         settings = get_settings()
@@ -121,20 +116,22 @@ class SupabaseStorage:
 
         self._client = create_client(creds[0], creds[1])
         self._client_creds = creds
-        self._bucket_obj = None  # invalidate bucket cache on reconnect
         return self._client
 
     def _bucket(self):
-        """Return a cached bucket client; recreate only when settings change."""
-        bucket_name = get_settings().supabase_bucket
-        if self._bucket_obj is None or self._bucket_name != bucket_name:
-            self._bucket_obj = self._get_client().storage.from_(bucket_name)
-            self._bucket_name = bucket_name
-        return self._bucket_obj
+        return self._get_client().storage.from_(get_settings().supabase_bucket)
 
     def save_bytes(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> str:
         clean = check_key(key)
-        self._bucket().upload(clean, data, {"content-type": content_type, "upsert": "true"})
+        try:
+            # upsert=True overwrites existing objects
+            self._bucket().upload(clean, data, {"content-type": content_type, "upsert": "true"})
+        except Exception as exc:
+            msg = str(exc).lower()
+            if "already exists" in msg or "duplicate" in msg or "23505" in msg:
+                self._bucket().update(clean, data, {"content-type": content_type})
+            else:
+                raise
         return key
 
     def read_bytes(self, key: str) -> bytes:

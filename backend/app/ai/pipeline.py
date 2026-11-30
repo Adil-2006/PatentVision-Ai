@@ -26,9 +26,9 @@ from app.ai.contour import ContourSet, extract_contours
 from app.ai.errors import PipelineError
 from app.ai.imaging import encode_png, load_image, scale_box
 from app.ai.localization import gap_for, localize_product
-from app.ai.mask_validation import assess_border_cropping, choose_mask, clean_mask, evaluate_mask
+from app.ai.mask_validation import assess_border_cropping, choose_mask
 from app.ai.rendering import overlay_outline, render_drawing, render_svg, validate_drawing
-from app.ai.segmentation import ClassicalSegmenter, Segmenter, get_segmenter
+from app.ai.segmentation import Segmenter, get_segmenter
 from app.core.config import Settings, get_settings
 
 STAGES = (
@@ -216,31 +216,12 @@ def run_pipeline(
         fg_name = "rembg"
     else:
         fg_name = "foreground-mask"
+    candidates = segmenter.segment(bgr, loc.box, loc.foreground, view_type=view_type, foreground_name=fg_name)
 
-    gap = gap_for((h, w))
-    # Fast path: when an AI/alpha cutout already produces a clean, single-component, non-clipped mask,
-    # it mathematically outranks any GrabCut candidate in choose_mask() (-0.55/-0.65 preference bonus),
-    # so running two extra GrabCut passes would waste several seconds with identical results.
-    fast_chosen = None
-    if isinstance(segmenter, ClassicalSegmenter) and fg_name in ("rembg", "prior-alpha"):
-        cleaned_fg = clean_mask(loc.foreground, gap, settings.keep_openings)
-        fg_rep = evaluate_mask(fg_name, cleaned_fg, loc.foreground)
-        if fg_rep.accepted and fg_rep.border_contact <= 0.08:
-            n_comp, _, _, _ = cv2.connectedComponentsWithStats(cleaned_fg, connectivity=8)
-            if max(1, n_comp - 1) == 1:
-                fast_chosen = (cleaned_fg, fg_name, [fg_rep])
-
-    if fast_chosen is not None:
-        stage("mask_validation")
-        raw_mask, chosen, reports = fast_chosen
-    else:
-        candidates = segmenter.segment(
-            bgr, loc.box, loc.foreground, view_type=view_type, foreground_name=fg_name
-        )
-        stage("mask_validation")
-        raw_mask, chosen, reports = choose_mask(
-            candidates, loc.foreground, gap, settings.keep_openings
-        )
+    stage("mask_validation")
+    raw_mask, chosen, reports = choose_mask(
+        candidates, loc.foreground, gap_for((h, w)), settings.keep_openings
+    )
     if not settings.keep_openings:
         mask = fill_enclosed_cavities(raw_mask)
     else:
@@ -398,39 +379,29 @@ def run_pipeline(
 
     overlay_diag = overlay_outline(bgr, contours)
 
-    # Encode each unique raster once and share bytes across primary outputs & aliases
-    original_png = encode_png(bgr)
-    mask_png = encode_png(mask_clean)
-    outline_png = encode_png(overlay_diag)
-    smoothed_png = encode_png(smoothed)
-    photo_edges_png = encode_png(photo_edges)
-    clean_internal_png = encode_png(clean_internal)
-    comb_canvas_png = encode_png(comb_canvas)
-    drawing_png = encode_png(drawing.image)
-
     diagnostics = {
         # Standard Diagnostic Stages
-        "original_image": original_png,
+        "original_image": encode_png(bgr),
         "background_removed": cutout_rgba_bytes,
         "background_removed_preview": cutout_preview_bytes,
-        "segmentation_mask": mask_png,
-        "segmentation_overlay": outline_png,
+        "segmentation_mask": encode_png(mask_clean),
+        "segmentation_overlay": encode_png(overlay_diag),
         "grayscale_image": encode_png(gray),
-        "smoothed_image": smoothed_png,
+        "smoothed_image": encode_png(smoothed),
         "weak_edges": encode_png(edges_weak),
-        "strong_edges": photo_edges_png,
-        "structural_edges": clean_internal_png,
+        "strong_edges": encode_png(photo_edges),
+        "structural_edges": encode_png(clean_internal),
         "external_silhouette": encode_png(sil_canvas),
-        "combined_edges": comb_canvas_png,
-        "patent_drawing": drawing_png,
-        # Backward-compatible aliases for test suites and frontend components (zero extra encode cost)
-        "original_normalized": original_png,
-        "denoised_image": smoothed_png,
-        "photo_edges": photo_edges_png,
-        "internal_edges": clean_internal_png,
-        "refined_contours": comb_canvas_png,
-        "cleaned_contours": comb_canvas_png,
-        "final_patent_drawing": drawing_png,
+        "combined_edges": encode_png(comb_canvas),
+        "patent_drawing": encode_png(drawing.image),
+        # Backward-compatible aliases for test suites and frontend components
+        "original_normalized": encode_png(bgr),
+        "denoised_image": encode_png(smoothed),
+        "photo_edges": encode_png(photo_edges),
+        "internal_edges": encode_png(clean_internal),
+        "refined_contours": encode_png(comb_canvas),
+        "cleaned_contours": encode_png(comb_canvas),
+        "final_patent_drawing": encode_png(drawing.image),
     }
 
     stage("output_validation")
@@ -518,9 +489,9 @@ def run_pipeline(
     }
     return PipelineOutput(
         background_removed=cutout_rgba_bytes,
-        mask=mask_png,
-        outline=outline_png,
-        drawing=drawing_png,
+        mask=encode_png(mask_clean),
+        outline=encode_png(overlay_outline(bgr, contours)),
+        drawing=encode_png(drawing.image),
         drawing_svg=drawing_svg_bytes,
         metrics=metrics,
         diagnostics=diagnostics,

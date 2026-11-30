@@ -72,20 +72,6 @@ async def lifespan(_: FastAPI):
             log.warning("could not reset interrupted jobs on startup (database may be unconfigured)")
     except Exception:  # surfaced per request instead (e.g. database_not_configured)
         log.exception("database initialisation failed at startup")
-
-    # Warm the AI background-removal model so the first request does not pay the cold-start penalty.
-    # This runs in a background thread to avoid blocking the ASGI event loop.
-    import threading
-
-    def _warm_model() -> None:
-        try:
-            from app.ai.background import _shared_u2net_session
-            _shared_u2net_session()
-            log.info("rembg/U2Net model session warmed successfully")
-        except Exception:
-            log.warning("model warm-up failed (will retry on first request)", exc_info=True)
-
-    threading.Thread(target=_warm_model, daemon=True, name="model-warmup").start()
     yield
 
 

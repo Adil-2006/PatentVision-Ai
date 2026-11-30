@@ -126,15 +126,6 @@ function ProjectView({ id }: { id: number }) {
       .catch(setError);
   }, [id]);
 
-  const refreshViews = useCallback(() => {
-    Promise.all([api.getProject(id), api.getProjectViews(id)])
-      .then(([p, v]) => {
-        setProject(p);
-        setViews(v.views);
-      })
-      .catch(setError);
-  }, [id]);
-
   useEffect(load, [load]);
 
   useEffect(() => {
@@ -176,7 +167,7 @@ function ProjectView({ id }: { id: number }) {
   const activeImages = Object.values(views).filter(
     (img): img is ImageItem => img !== null && isActive(img.processing_status)
   );
-  usePolling(refreshViews, activeImages.length > 0 && busy.size === 0 && !batch, 2000);
+  usePolling(load, activeImages.length > 0 && busy.size === 0 && !batch, 2000);
 
   const setItem = (key: string, patch: Partial<QueueItem>) =>
     setQueue((q) => q.map((it) => (it.key === key ? { ...it, ...patch } : it)));
@@ -195,7 +186,7 @@ function ProjectView({ id }: { id: number }) {
         next.delete(imageId);
         return next;
       });
-      refreshViews();
+      load();
     }
   }
 
@@ -204,7 +195,7 @@ function ProjectView({ id }: { id: number }) {
     try {
       const res = await api.resetStuckImages(id);
       toast("info", res.message || `Reset ${res.reset_count} stuck images.`);
-      refreshViews();
+      load();
     } catch (err) {
       setError(err);
     } finally {
@@ -242,42 +233,42 @@ function ProjectView({ id }: { id: number }) {
     const poll = async () => {
       try {
         const st = await api.getProjectProcessStatus(id);
-        const doneCount = st.completed_count + st.failed_count;
+        const doneCount = st.completed + st.failed;
         setBatch({ done: doneCount, total: st.total });
         setJobProgress({
           stage: st.current_stage || (st.status === "completed" ? "All drawings completed" : "Processing views..."),
-          step: doneCount,
+          step: st.current_step || doneCount,
           total: st.total,
           view: st.current_view || undefined,
-          completed: st.completed_count,
-          failed: st.failed_count,
+          completed: st.completed,
+          failed: st.failed,
           inProgress: st.status === "processing",
         });
 
         if (st.status === "completed") {
-          toast("success", `All ${st.completed_count} drawings generated successfully!`);
+          toast("success", `All ${st.completed} drawings generated successfully!`);
           setBatch(null);
           setJobProgress(null);
-          refreshViews();
+          load();
           return;
         }
 
-        if (st.status === "failed") {
-          if (st.completed_count > 0) {
-            toast("info", `Completed ${st.completed_count} drawings. ${st.failed_count} failed.`);
+        if (st.status === "partial_failure" || st.status === "failed") {
+          if (st.completed > 0) {
+            toast("info", `Completed ${st.completed} drawings. ${st.failed} failed.`);
           } else {
-            toast("error", `Processing stopped: ${st.error_message || "One or more drawings failed."}`);
+            toast("error", `Processing stopped: ${st.error || "One or more drawings failed."}`);
           }
           setBatch(null);
           setJobProgress(null);
-          refreshViews();
+          load();
           return;
         }
 
         if (st.status === "idle") {
           setBatch(null);
           setJobProgress(null);
-          refreshViews();
+          load();
           return;
         }
 
@@ -287,7 +278,7 @@ function ProjectView({ id }: { id: number }) {
         } else {
           setBatch(null);
           setJobProgress(null);
-          refreshViews();
+          load();
         }
       } catch {
         polls++;
@@ -358,7 +349,7 @@ function ProjectView({ id }: { id: number }) {
       }
     }
 
-    refreshViews();
+    load();
     if (uploadedImgs.length > 0) {
       toast("success", `Uploaded ${uploadedImgs.length} photo${uploadedImgs.length > 1 ? "s" : ""} to assigned slots.`);
       if (autoProcess) {
@@ -385,7 +376,7 @@ function ProjectView({ id }: { id: number }) {
       const img = await api.uploadView(id, viewType, prepared.file);
       setItem(key, { state: "done", note: `Slot: ${viewType}` });
       toast("success", `${viewType} view uploaded.`);
-      refreshViews();
+      load();
       if (autoProcess) {
         await processImageById(img.id);
       }
@@ -402,7 +393,7 @@ function ProjectView({ id }: { id: number }) {
     try {
       await api.deleteView(id, viewType);
       toast("info", `${viewType} view removed.`);
-      refreshViews();
+      load();
     } catch (err) {
       setError(err);
     }
@@ -412,7 +403,7 @@ function ProjectView({ id }: { id: number }) {
     try {
       await api.reviewImage(imageId, action);
       toast(action === "approve" ? "success" : "info", action === "approve" ? "Drawing approved." : "Drawing rejected.");
-      refreshViews();
+      load();
     } catch (err) {
       setError(err);
     }
