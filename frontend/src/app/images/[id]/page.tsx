@@ -58,8 +58,10 @@ function ImageView({ id }: { id: number }) {
   useEffect(load, [load]);
   usePolling(load, !working && !!image && isActive(image.processing_status), 2000);
 
+  const resultId = image?.result?.id;
+  const resultUpdatedAt = image?.result?.updated_at;
   useEffect(() => {
-    if (image?.result) {
+    if (resultId) {
       api.getDiagnostics(id)
         .then((res) => {
           if (res.stages?.length) {
@@ -68,7 +70,7 @@ function ImageView({ id }: { id: number }) {
         })
         .catch(() => {});
     }
-  }, [id, image?.result]);
+  }, [id, resultId, resultUpdatedAt]);
 
   if (!image) {
     return error ? <ErrorBanner error={error} /> : <div className="h-64 animate-pulse rounded-2xl bg-slate-200/60" />;

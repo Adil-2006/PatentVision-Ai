@@ -261,6 +261,40 @@ def download_original(
     )
 
 
+_DIAGNOSTIC_RESULT_ATTR = {
+    "background_removed": "background_removed_path",
+    "segmentation_mask": "mask_path",
+    "segmentation_overlay": "outline_path",
+    "patent_drawing": "patent_drawing_path",
+    "final_patent_drawing": "patent_drawing_path",
+}
+
+_DIAGNOSTIC_ALIAS = {
+    "original_normalized": "original_image",
+    "denoised_image": "smoothed_image",
+    "photo_edges": "strong_edges",
+    "internal_edges": "structural_edges",
+    "refined_contours": "combined_edges",
+    "cleaned_contours": "combined_edges",
+}
+
+
+def _diagnostic_candidate_keys(image: Image, stage_name: str) -> list[str]:
+    """Return candidate storage keys for a diagnostic stage (primary output / alias / literal)."""
+    candidates: list[str] = []
+    attr = _DIAGNOSTIC_RESULT_ATTR.get(stage_name)
+    if attr and image.result:
+        key = getattr(image.result, attr, None)
+        if key:
+            candidates.append(key)
+    prefix = f"diagnostics/{image.project_id}/{image.id}"
+    canonical = _DIAGNOSTIC_ALIAS.get(stage_name)
+    if canonical:
+        candidates.append(f"{prefix}/{canonical}.png")
+    candidates.append(f"{prefix}/{stage_name}.png")
+    return candidates
+
+
 @router.get("/images/{image_id}/diagnostics")
 def list_diagnostics(
     image_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)
@@ -289,10 +323,16 @@ def list_diagnostics(
         {"stage": "final_patent_drawing", "label": "Final Patent Drawing"},
     ]
     available = []
-    prefix = f"diagnostics/{image.project_id}/{image.id}"
+    exists_cache: dict[str, bool] = {}
     for s in stages:
-        key = f"{prefix}/{s['stage']}.png"
-        if storage.exists(key):
+        found = False
+        for key in _diagnostic_candidate_keys(image, s["stage"]):
+            if key not in exists_cache:
+                exists_cache[key] = storage.exists(key)
+            if exists_cache[key]:
+                found = True
+                break
+        if found:
             available.append(
                 {
                     "stage": s["stage"],
@@ -311,15 +351,15 @@ def download_diagnostic(
     user: User = Depends(get_current_user),
 ):
     image = get_owned_image(db, user, image_id)
-    key = f"diagnostics/{image.project_id}/{image.id}/{stage_name}.png"
-    if not storage.exists(key):
-        raise ApiError(
-            404,
-            "diagnostic_not_found",
-            f"Diagnostic stage '{stage_name}' was not found for this image.",
-            "Process or reprocess the image first.",
-        )
-    return file_response(key, "image/png", None, "Reprocess the image.")
+    for key in _diagnostic_candidate_keys(image, stage_name):
+        if storage.exists(key):
+            return file_response(key, "image/png", None, "Reprocess the image.")
+    raise ApiError(
+        404,
+        "diagnostic_not_found",
+        f"Diagnostic stage '{stage_name}' was not found for this image.",
+        "Process or reprocess the image first.",
+    )
 
 
 @router.delete("/images/{image_id}", status_code=204)
